@@ -122,7 +122,9 @@ Sepolia, deployed on 2026-11-04:
 
 ### 4.4 Admin
 
-The pilot contracts are administered by a Pragma account, whose address is published, so the pilot can be suspended or paused quickly. Pilot admin powers are limited to sources, minimum self-stake, suspension and pause. Admin cannot bind a signer for a validator. The production Oracle and PublisherRegistry keep the 3-of-4 multisig of section A.
+The `ValidatorRegistry` is administered by a Pragma account, whose address is published, so the pilot can be suspended or paused quickly. Its powers are limited to sources, minimum self-stake, suspension and pause. It cannot bind a signer for a validator.
+
+The pilot Oracle runs the production class, whose admin can upgrade it, replace its publisher registry and change its pairs. That admin would bypass every registry rule, so on mainnet the pilot Oracle is deployed with Pragma's multisig as admin, never the registry admin account: the deploy script requires `--oracle-admin` and checks it on-chain. On Sepolia a single account holds both roles. The production Oracle and PublisherRegistry keep the 3-of-4 multisig of section A.
 
 ## 5. Client: validator-publisher
 
