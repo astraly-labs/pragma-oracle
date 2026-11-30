@@ -8,7 +8,8 @@ and an unmodified Oracle on top of it. Nothing in production is touched.
 
     cd validator-registry && scarb build && cd ..
     uv run pragma-deployer/scripts/deploy_validator_pilot.py --network sepolia \
-        --account 0x... --keystore ~/.starkli-wallets/admin.keystore.json
+        --account 0x... --keystore ~/.starkli-wallets/admin.keystore.json \
+        [--oracle-admin 0x...]
 
 Starknet only accepts declaring Sierra 1.5.0 to 1.9.0: the registry is built with
 Cairo 2.11 (validator-registry/), and the pilot Oracle is an instance of the Oracle
@@ -17,8 +18,12 @@ class already declared on the network (pragma-oracle's Cairo 2.2 build is Sierra
 pragma-oracle/ and the full registration flow is replayed against a mock staking.
 
 The admin key is read from the keystore (password prompted) or PRIVATE_KEY.
-The deployer account becomes the pilot admin. Addresses are written to
-deployments/<network>/validator_pilot.json, never to deployments.json.
+The deployer account becomes the registry admin, whose powers are limited to
+sources, min self-stake, suspension and pause. The Oracle admin can upgrade the
+Oracle and replace its publisher registry, so it is deployed with
+--oracle-admin, Pragma's multisig, required on mainnet and different from the
+deployer. Addresses are written to deployments/<network>/validator_pilot.json,
+never to deployments.json.
 """
 
 import argparse
@@ -203,6 +208,7 @@ async def verify(
     registry: int,
     oracle: int,
     admin: int,
+    oracle_admin: int,
     staking: int,
     network: str,
 ) -> None:
@@ -217,6 +223,8 @@ async def verify(
         ]
         == MIN_SELF_STAKE[network],
         "registry sources": sources[1:] == [str_to_felt(s) for s in ALLOWED_SOURCES],
+        "oracle admin": (await read(client, oracle, "get_admin_address"))[0]
+        == oracle_admin,
         "oracle registry": (
             await read(client, oracle, "get_publisher_registry_address")
         )[0]
@@ -269,7 +277,12 @@ def devnet_accounts(rpc: str) -> list:
 
 
 async def devnet_e2e(
-    rpc: str, client: FullNodeClient, registry: int, oracle: int, staking: int
+    rpc: str,
+    client: FullNodeClient,
+    registry: int,
+    oracle: int,
+    oracle_admin: int,
+    staking: int,
 ) -> None:
     """The registration flow against the real Oracle class, on devnet only."""
     accounts = devnet_accounts(rpc)
@@ -287,13 +300,21 @@ async def devnet_e2e(
         # PossibleEntries::Spot(SpotEntry { base: { timestamp, source, publisher }, price, pair_id, volume })
         return [0, timestamp, source, publisher, 65_000 * 10**8, btc_usd, 0]
 
+    checks = {}
+    if oracle_admin != admin.address:
+        for entrypoint in ("update_publisher_registry_address", "upgrade"):
+            await expect_revert(
+                admin, oracle, entrypoint, [registry], "Admin: unauthorized"
+            )
+            checks[f"registry admin cannot call oracle {entrypoint}"] = True
+
     await execute(
         admin, staking, "set_staker", [staker.address, reward, operational, 10 * 10**18]
     )
     await execute(signer, registry, "declare_oracle_signer", [staker.address])
     await execute(staker, registry, "bind_oracle_signer", [signer.address])
     (status,) = await read(client, registry, "get_publisher_status", [staker.address])
-    checks = {"bound validator is ACTIVE": status == str_to_felt("ACTIVE")}
+    checks["bound validator is ACTIVE"] = status == str_to_felt("ACTIVE")
 
     now = (await client.get_block(block_number="latest")).timestamp
     await execute(signer, oracle, "publish_data", spot(binance, now))
@@ -360,6 +381,15 @@ async def main(args: argparse.Namespace) -> None:
     if chain_id != CHAINS[args.network].value:
         sys.exit(f"{rpc} is on chain {hex(chain_id)}, not {args.network}")
     admin = int(args.account, 16)
+    oracle_admin = int(args.oracle_admin, 16) if args.oracle_admin else admin
+    if args.network == "mainnet" and oracle_admin == admin:
+        sys.exit("--oracle-admin is required on mainnet and must not be the deployer")
+    if oracle_admin != admin:
+        # the Oracle admin transfer is one step: a wrong address is lost for good
+        try:
+            await client.get_class_hash_at(oracle_admin)
+        except Exception:
+            sys.exit(f"--oracle-admin {hex(oracle_admin)} is not a deployed account")
     account = Account(
         address=admin,
         client=client,
@@ -370,7 +400,10 @@ async def main(args: argparse.Namespace) -> None:
     hash_method = get_casm_hash_method_for_starknet_version(
         semver.Version.parse(block.starknet_version)
     )
-    print(f"{args.network} (Starknet {block.starknet_version}), admin {hex(admin)}")
+    print(
+        f"{args.network} (Starknet {block.starknet_version}), "
+        f"registry admin {hex(admin)}, oracle admin {hex(oracle_admin)}"
+    )
 
     print("Declaring")
     registry_class = await declare(account, "ValidatorRegistry", hash_method)
@@ -393,7 +426,7 @@ async def main(args: argparse.Namespace) -> None:
     )  # fmt: skip
     oracle = await deploy(
         account, "Oracle", oracle_class,
-        [admin, int(registry["address"], 16), currencies(args.network), pairs()],
+        [oracle_admin, int(registry["address"], 16), currencies(args.network), pairs()],
     )  # fmt: skip
 
     print("Verifying")
@@ -402,6 +435,7 @@ async def main(args: argparse.Namespace) -> None:
         int(registry["address"], 16),
         int(oracle["address"], 16),
         admin,
+        oracle_admin,
         staking,
         args.network,
     )
@@ -412,6 +446,7 @@ async def main(args: argparse.Namespace) -> None:
             client,
             int(registry["address"], 16),
             int(oracle["address"], 16),
+            oracle_admin,
             staking,
         )
 
@@ -420,6 +455,7 @@ async def main(args: argparse.Namespace) -> None:
         json.dumps(
             {
                 "admin": hex(admin),
+                "oracle_admin": hex(oracle_admin),
                 "staking": hex(staking),
                 "min_self_stake": str(MIN_SELF_STAKE[args.network]),
                 "allowed_sources": ALLOWED_SOURCES,
@@ -439,6 +475,10 @@ if __name__ == "__main__":
     parser.add_argument("--network", choices=sorted(CHAINS), required=True)
     parser.add_argument("--account", required=True, help="admin account address")
     parser.add_argument("--keystore", help="starkli keystore of the admin account")
+    parser.add_argument(
+        "--oracle-admin",
+        help="pilot Oracle admin, Pragma's multisig (required on mainnet; default: --account)",
+    )
     parser.add_argument("--rpc-url", help="JSON-RPC 0.10 endpoint")
     parser.add_argument(
         "--staking", help="staking contract (devnet: a mock is deployed)"
