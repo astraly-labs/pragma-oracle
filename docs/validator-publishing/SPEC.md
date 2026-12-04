@@ -155,14 +155,15 @@ An open-source package in `astraly-labs/pragma-sdk` that reuses the price-pusher
   - `network`
   - `rpc_url` (the operator's own node; a remote node is accepted on Sepolia)
   - `staker_address`
-  - `oracle_signer_address`, `private_key`
+  - `oracle_signer_address`
+  - `private_key`: a reference to the signer key (`env:VAR`, `keystore:PATH:PASSWORD`, `aws:SECRET`, `gcp:SECRET`)
   - `pairs` (from the pilot list only)
   - `time_difference`
   - `price_deviation`
   - `health_port` (serves `/health`, `/ready` and `/metrics`)
   - `min_signer_balance_strk` (preflight and alert threshold, 150 STRK by default)
 - The pilot Oracle and registry addresses are fixed per release. A `contracts` override exists to test a deployment before it ships; it is refused on mainnet.
-- Signer key: the runbook keeps it in an env file readable only by the publisher. Target before the first mainnet wave: a remote signer compatible with the attestation tools' `/sign` API, so the key never lives on the publisher host. The plain key stays for Sepolia and as a fallback.
+- Signer key: the runbook passes it through an env file readable only by the publisher. In every supported form the key, or what decrypts it, is on the publisher host. Target before the first mainnet wave: a remote signer compatible with the attestation tools' `/sign` API, so the key never lives on that host. The current forms stay for Sepolia and as a fallback.
 
 ### 5.4 Preflight checks
 
