@@ -57,7 +57,7 @@ This mirrors the staking contract's `declare_operational_address` / `change_oper
    - the signer is not the staker, reward or operational address;
    - the signer is not bound to another staker.
 
-No Pragma action is required, so opt-in is self-service.
+No Pragma action is required, so opt-in is self-service. During the pilot, being counted on the read path is not: only approved operators count (§5.5).
 
 ### 3.2 Rotation
 
@@ -180,11 +180,11 @@ An open-source package in `astraly-labs/pragma-sdk` that reuses the price-pusher
 - Section B rules apply where the agreement puts them. The quorum counts underlying markets, not publisher processes, so it is applied to the feed, not to each publisher:
   - **In the client.** Quotes are converted with a measured USDT/USD rate: 4 reference venues, the last verified rate reused for 300 s at most, then converted pairs are not published. The client publishes every allowed source that answered and never withholds a pair below four sources. Every operator runs the same fetchers, so a source outage hits all of them at once: withholding per publisher would turn it into a stale feed. `validator_publisher_pair_sources` reports the coverage.
   - **On the read path** (`pragma-validator feed-status`, the comparator, any consumer of the pilot):
-    - only entries of `ACTIVE` operators, on sources the registry allows and that quote the pair (`PAIR_SOURCES`), count;
-    - the source of an entry is a label its operator writes, which nothing on-chain verifies. A market counts only when a strict majority of the operators with an entry younger than 40 min on the pair publish it;
-    - a value is given only with at least 3 such operators and 4 such markets. Below that it is `WITHHELD`, with the reason (`operators` or `markets`);
+    - only entries of `ACTIVE` operators that Pragma approved, on sources the registry allows and that quote the pair (`PAIR_SOURCES`), count. The approved operators (`APPROVED_OPERATORS`) are pinned in the client per release: an operator is approved once its manifest (§8) is merged. Entries of other operators are reported as unapproved;
+    - an operator votes when it has entries younger than 40 min on at least 4 markets. Its vote is the median of its own markets. The source of an entry is a label its operator writes, which nothing on-chain verifies: made-up labels only help reach the 4-market bar and never give more than one vote;
+    - the value is the median of the votes, given only with at least 3 voters. Below that it is `WITHHELD`;
     - with no fresh entry the feed is `STALE`;
-    - operator and market counts are reported separately, with the markets dropped for lack of a majority.
+    - voters, markets and non-voting operators are reported separately.
   - The pilot Oracle runs the production class unchanged. It returns a median whatever the number of sources, and checks the registry only when an entry is published: without the read path rules, a revoked operator's last entries would stay in its median for up to an hour.
 - Graceful shutdown on SIGTERM. Liveness reflects the poll loop and readiness reflects pushes.
 
@@ -223,7 +223,7 @@ The comparator reads every validator entry from the pilot Oracle and, once per s
 
 Every series applies the read path rules of §5.5. For each pair and interval it computes:
 
-- **Operator-based**: one vote per active operator. The median of each operator's own source median, with a minimum operator quorum. An operator votes in an interval only with four fresh markets of its own, among the markets counted by §5.5.
+- **Operator-based**: one vote per approved operator, as on the read path (§5.5): the median of the operator's own markets, with at least four fresh markets, and the median of the votes with at least 3 voters.
 - **Stake-weighted**: a weighted median using protocol staking power, `w = 0.75 * strk_i / STRK + 0.25 * btc_i / BTC`. BTC token decimals are normalized; SolvBTC uses 18 decimals.
 - **Capped stake-weighted**: the same, with each operator capped (5% proposed). Today 3 operators hold more than a third of staking power and 4 hold more than half, so an uncapped stake-weighted median is effectively set by about 4 entities.
 
@@ -259,9 +259,9 @@ Threats covered:
 - **Staker key never exposed**: `register` only prints calldata.
 - **Key reuse with operational or reward**: rejected at bind and auto-revoked afterwards.
 - **Exiting or deleted stakers**: auto-revoked.
-- **Sybil**: minimum self-stake, plus operator manifest review for the operator-based series.
+- **Sybil**: publishing is self-service, but during the pilot only operators approved after a manifest review count on the read path (§5.5), so an extra staker identity adds no vote. This does not scale (§12).
 - **Feedback loops**: no fetcher reads any Pragma on-chain median (enforced by test).
-- **Operator-declared source labels**: an operator could publish one price under several source names to make up markets, or fill the allowed names no honest operator uses on a pair. The read path counts only the sources that quote each pair, and a market only when a strict majority of operators publish it, with at least 3 operators (§5.5). The raw median of the pilot Oracle stays open to this, so no consumer reads it: the read path is the only valid reading. An attacker holding a majority of operator identities is bounded by the minimum self-stake, the operator manifest review and the capped stake-weighted series (§7).
+- **Operator-declared source labels**: an operator could publish one price under several source names to make up markets, or fill the allowed names no honest operator uses on a pair. The read path counts only the sources that quote each pair, and gives each operator one vote whatever its number of markets (§5.5). The raw median of the pilot Oracle stays open to this, so no consumer reads it: the read path is the only valid reading. Moving the price takes half of the approved voting operators, not only a majority: with an even number of voters, the median averages the two middle votes (§12).
 - **Supply chain**: signed images, pinned digests, SBOM.
 
 An independent security review of the contracts and the client must be completed, with critical and high findings resolved, before mainnet use (December 2026).
@@ -282,3 +282,12 @@ Confirmed on 2026-11-03:
 4. `min_self_stake`: 20,000 STRK, the protocol minimum.
 5. Cap of the capped stake-weighted series: 5% per operator.
 6. Pilot gas: a capped reimbursement from the section D operator budget, subject to Foundation approval.
+
+Confirmed on 2026-12-04:
+
+7. The read path counts only operators approved by Pragma, one vote per operator (§5.5). This replaces the per-market majority rule, under which one extra staker identity raised the majority and dropped the markets honest operators do not all reach, so the feed was `WITHHELD` (security review of v0.1.2, M-1). Publishing stays self-service.
+
+## 12. Open items
+
+- **Self-service at scale.** The approved operators are a list Pragma maintains and pins per release. It works for a pilot of a few operators, but it makes Pragma the gatekeeper and does not scale. Before any protocol integration, Sybil resistance must come from a mechanism that keeps opt-in self-service, so that any staker meeting the rules counts without Pragma approval. Candidates: weighting by stake (the stake-weighted series of §7, where splitting stake across identities adds no weight, unlike the 5% cap), or an allow-list held on-chain and governed outside Pragma. The January–February 2027 recommendation settles it.
+- **Even number of voters.** When half of the voters are malicious, the median averages an honest and a malicious vote, so the price can be moved without bound. Option under study: `WITHHELD` when the two middle votes differ by more than a per-pair tolerance derived from volatility, `price_deviation + 3 × σ` of the 40-minute returns over 90 days, which bounds that shift to half the tolerance. To be settled with the January–February 2027 data.
