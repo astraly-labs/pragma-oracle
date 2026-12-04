@@ -1,6 +1,6 @@
 # Validator Publishing: specification
 
-Status: draft for engineering review
+Status: in effect. Implemented by validator-publisher v0.1.2; the §5.5 read path and the client fixes of this revision ship in v0.1.3.
 Scope: DP-PRA-381, Exhibit A, section C (Validator Publishing)
 
 ## 1. Goal and non-goals
@@ -18,7 +18,7 @@ Non-goals:
 ```
 operator host
   staking node (Juno | Pathfinder) ── attestation tool (operational key, unchanged)
-        │ JSON-RPC 0.10, local
+        │ JSON-RPC 0.10, the operator's own node
         └── validator-publisher (oracle signer key)
                  │ publish_data_entries
                  ▼
@@ -106,7 +106,7 @@ Staking dependency: only `get_staker_info_v1`, using the ABI deployed on mainnet
 
 - An instance of the Oracle class already declared and running in production on each network (mainnet `0x04d6370214accdaac8cc249db34a916c92464235b87cf03641a85889d2f6d8e7`, sepolia `0x069f78c514b85543dbbc056a539e6b007cc37300892889be9d7ce9d5d5a21efb`), deployed with `ValidatorRegistry` as its publisher registry. No Oracle class is declared for the pilot.
 - Pairs: assets that meet the four-source rule of section B, starting with BTC/USD, ETH/USD, STRK/USD, USDC/USD and USDT/USD.
-- Allowed sources: market venues only, so source overlap between operators is measurable and aggregators are not counted as markets (section B): BINANCE, BITGET, BITSTAMP, BYBIT, GATEIO, HUOBI, KUCOIN, LBANK, OKX, UPBIT, EKUBO. On 2026-11-03 this left 9 sources for BTC/USD, 10 for ETH/USD, 8 for STRK/USD, 9 for USDC/USD and 5 for USDT/USD. The registry allow-list is shared by every pair; the read path also pins, per release, the sources that quote each pair (`PAIR_SOURCES` in the client, §5.5).
+- Allowed sources: market venues only, so source overlap between operators is measurable and aggregators are not counted as markets (section B): BINANCE, BITGET, BITSTAMP, BYBIT, GATEIO, HUOBI, KUCOIN, LBANK, OKX, UPBIT, EKUBO. The registry allow-list is shared by every pair; the read path also pins, per release, the sources that quote each pair (`PAIR_SOURCES` in the client, §5.5). Every pilot pair has at least six.
 - Initial `min_self_stake`: 20,000 STRK (the protocol minimum).
 
 ### 4.3 Deployments
@@ -119,6 +119,8 @@ Sepolia, deployed on 2026-11-04:
 - Pilot Oracle: `0x0417c6079b630414c223b2567c3d786c2abe9fa189e11c8cb3455f602044f658`
 - Admin: `0x008ab21e4798ca47b17a86b0f68c4051768d2855691b59b5d515643d5a55eaa4`
 - Minimum self-stake: 1 STRK, the Sepolia protocol minimum
+
+Mainnet: not deployed. The deploy script requires Pragma's multisig as `--oracle-admin` (§4.4), whose address is pending.
 
 ### 4.4 Admin
 
@@ -138,11 +140,12 @@ An open-source package in `astraly-labs/pragma-sdk` that reuses the price-pusher
 
 ### 5.2 CLI
 
-- `init`: writes a config file. The oracle signer account and its keystore are created with the operator's usual tooling (starkli, Argent, Braavos), as described in the runbook.
+- `init`: writes a config file. The oracle signer account is created with the operator's usual tooling (starkli or sncast in the runbook). Any account that validates a plain Stark signature works, which `preflight` checks.
 - `register`: sends `declare_oracle_signer` from the oracle signer, then prints the `bind_oracle_signer` calldata for the staker to sign in its own wallet. The client never handles the staker key.
 - `preflight`: runs the checks in 5.4 and exits non-zero on failure.
 - `run`: starts publishing.
 - `status`: shows registry status, last pushes, balance and version.
+- `feed-status`: reads the pilot feed with the read path rules of §5.5, per pair. Exits 0 when every pair is `VALID`, 1 when one is not, 2 when the chain cannot be read.
 - `rotate`, `revoke`.
 
 ### 5.3 Config
@@ -150,15 +153,16 @@ An open-source package in `astraly-labs/pragma-sdk` that reuses the price-pusher
 - YAML with `schema_version`. The client refuses unknown versions and accepts N-1.
 - Fields:
   - `network`
-  - `rpc_url` (the operator's own node)
+  - `rpc_url` (the operator's own node; a remote node is accepted on Sepolia)
   - `staker_address`
-  - `keystore` (path, or a remote-signer URL compatible with the attestation tools' `/sign` API)
+  - `oracle_signer_address`, `private_key`
   - `pairs` (from the pilot list only)
   - `time_difference`
   - `price_deviation`
-  - `health_port`
-  - `metrics_port`
-- The pilot Oracle and registry addresses are fixed per release, not configurable.
+  - `health_port` (serves `/health`, `/ready` and `/metrics`)
+  - `min_signer_balance_strk` (preflight and alert threshold, 150 STRK by default)
+- The pilot Oracle and registry addresses are fixed per release. A `contracts` override exists to test a deployment before it ships; it is refused on mainnet.
+- Signer key: the runbook keeps it in an env file readable only by the publisher. Target before the first mainnet wave: a remote signer compatible with the attestation tools' `/sign` API, so the key never lives on the publisher host. The plain key stays for Sepolia and as a fallback.
 
 ### 5.4 Preflight checks
 
@@ -176,7 +180,7 @@ An open-source package in `astraly-labs/pragma-sdk` that reuses the price-pusher
 ### 5.5 Runtime behaviour
 
 - The publish decision is made against the operator's own last entries (`get_data_entry(source, publisher)`), not the aggregated median. Otherwise operators would never push while other publishers keep the feed fresh.
-- All Starknet reads, including on-chain fetchers, go through the operator's node. There is no silent fallback to public RPCs.
+- All Starknet reads, including on-chain fetchers (Ekubo), go through the operator's node. There is no silent fallback to public RPCs. On Sepolia, on-chain fetchers read mainnet, where the markets are.
 - Section B rules apply where the agreement puts them. The quorum counts underlying markets, not publisher processes, so it is applied to the feed, not to each publisher:
   - **In the client.** Quotes are converted with a measured USDT/USD rate: 4 reference venues, the last verified rate reused for 300 s at most, then converted pairs are not published. The client publishes every allowed source that answered and never withholds a pair below four sources. Every operator runs the same fetchers, so a source outage hits all of them at once: withholding per publisher would turn it into a stale feed. `validator_publisher_pair_sources` reports the coverage.
   - **On the read path** (`pragma-validator feed-status`, the comparator, any consumer of the pilot):
@@ -197,9 +201,10 @@ Prometheus metrics:
 - `validator_publisher_registry_status`;
 - `validator_publisher_signer_balance_strk`;
 - `validator_publisher_tx_failures_total{reason}`;
+- `validator_publisher_last_tx_fee_strk` and `validator_publisher_tx_fee_strk_total`;
 - `validator_publisher_pair_sources{pair}`: sources that answered in the last poll, among those the read path counts for the pair.
 
-Each release ships an `alerts.rules.yml` with the production pusher alerts.
+Each release ships an `alerts.rules.yml` with the production pusher alerts, plus: publisher down or not pushing, registry status not `ACTIVE`, signer balance below 150 STRK and below 35 STRK, balance running out within 12 h, high transaction fee, and fewer than four sources on a pair. There is no fee cap: a skipped oracle transaction is worse than an expensive one.
 
 Pragma collects no telemetry by default. The pilot asks operators to expose build info and health to Pragma's monitoring (opt-in, documented in the runbook).
 
@@ -225,7 +230,7 @@ Every series applies the read path rules of §5.5. For each pair and interval it
 
 - **Operator-based**: one vote per approved operator, as on the read path (§5.5): the median of the operator's own markets, with at least four fresh markets, and the median of the votes with at least 3 voters.
 - **Stake-weighted**: a weighted median using protocol staking power, `w = 0.75 * strk_i / STRK + 0.25 * btc_i / BTC`. BTC token decimals are normalized; SolvBTC uses 18 decimals.
-- **Capped stake-weighted**: the same, with each operator capped (5% proposed). Today 3 operators hold more than a third of staking power and 4 hold more than half, so an uncapped stake-weighted median is effectively set by about 4 entities.
+- **Capped stake-weighted**: the same, with each operator capped at 5% (§11). Today 3 operators hold more than a third of staking power and 4 hold more than half, so an uncapped stake-weighted median is effectively set by about 4 entities.
 
 Each series is compared with the production Oracle and with an independent reference (direct venue prices outside the publisher path).
 
@@ -262,7 +267,7 @@ Threats covered:
 - **Sybil**: publishing is self-service, but during the pilot only operators approved after a manifest review count on the read path (§5.5), so an extra staker identity adds no vote. This does not scale (§12).
 - **Feedback loops**: no fetcher reads any Pragma on-chain median (enforced by test).
 - **Operator-declared source labels**: an operator could publish one price under several source names to make up markets, or fill the allowed names no honest operator uses on a pair. The read path counts only the sources that quote each pair, and gives each operator one vote whatever its number of markets (§5.5). The raw median of the pilot Oracle stays open to this, so no consumer reads it: the read path is the only valid reading. Moving the price takes half of the approved voting operators, not only a majority: with an even number of voters, the median averages the two middle votes (§12).
-- **Supply chain**: signed images, pinned digests, SBOM.
+- **Supply chain**: signed images with build provenance, pinned image digests, SBOM. Pinning the CI actions and base images by digest is pending, before mainnet.
 
 An independent security review of the contracts and the client must be completed, with critical and high findings resolved, before mainnet use (December 2026).
 
@@ -291,3 +296,4 @@ Confirmed on 2026-12-04:
 
 - **Self-service at scale.** The approved operators are a list Pragma maintains and pins per release. It works for a pilot of a few operators, but it makes Pragma the gatekeeper and does not scale. Before any protocol integration, Sybil resistance must come from a mechanism that keeps opt-in self-service, so that any staker meeting the rules counts without Pragma approval. Candidates: weighting by stake (the stake-weighted series of §7, where splitting stake across identities adds no weight, unlike the 5% cap), or an allow-list held on-chain and governed outside Pragma. The January–February 2027 recommendation settles it.
 - **Even number of voters.** When half of the voters are malicious, the median averages an honest and a malicious vote, so the price can be moved without bound. Option under study: `WITHHELD` when the two middle votes differ by more than a per-pair tolerance derived from volatility, `price_deviation + 3 × σ` of the 40-minute returns over 90 days, which bounds that shift to half the tolerance. To be settled with the January–February 2027 data.
+- **Operator manifest.** The repository and format of the manifest (§8) are not defined yet. Operator approval on the read path (§5.5) depends on them.
