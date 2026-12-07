@@ -245,7 +245,7 @@ Reported:
 - operator and source coverage;
 - withheld intervals;
 - cost per operator (gas);
-- manipulation cost (the minimum number of operators and share of stake needed to move the result by X%), including an operator publishing under the labels of markets no other operator reaches.
+- manipulation cost: the minimum number of operators and share of staking power needed to move each series by 1% and by 5%. The attack pool is every approved `ACTIVE` operator, and a compromised operator publishes on every label the pair allows, including the markets no other operator reaches.
 
 The January–February 2027 run requires 30 consecutive days within the agreed freshness and deviation limits, with material discrepancies explained.
 
