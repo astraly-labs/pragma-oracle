@@ -22,6 +22,12 @@ and the exit. State and test keys live in ~/.pragma-pilot-e2e (chmod 700).
     uv run $S withdraw        # after the 5 min exit window
     uv run $S refund --funder 0x... --funder-keystore ...   # STRK back to the funder
 
+Several operators: one state directory each (PILOT_E2E_DIR), with its own
+self-stake (PILOT_E2E_STAKE_STRK) so the stake-weighted series is exercised.
+A compromised operator, its publisher stopped first:
+
+    PILOT_E2E_DIR=~/.pragma-pilot-e2e/op1 uv run $S attack --factor 1.5 --minutes 60
+
 Source-quorum failure, read as a consumer with `pragma-validator feed-status`
 (VALID needs 4 markets with a fresh entry from ACTIVE operators):
 
@@ -68,13 +74,14 @@ CHAIN = StarknetChainId.SEPOLIA
 STATE_DIR = Path(os.getenv("PILOT_E2E_DIR", Path.home() / ".pragma-pilot-e2e"))
 STATE = STATE_DIR / "state.json"
 STRK_UNIT = 10**18
+# PILOT_E2E_STAKE_STRK sets the self-stake, so operators of one run weigh differently
+STAKE = int(float(os.getenv("PILOT_E2E_STAKE_STRK", "1")) * STRK_UNIT)
 # PILOT_E2E_SIGNER_A_STRK funds signer a for a long run (~3 STRK per push of the 5 pairs)
 FUNDING = {
-    "staker": 3 * STRK_UNIT,
+    "staker": STAKE + 2 * STRK_UNIT,
     "a": int(float(os.getenv("PILOT_E2E_SIGNER_A_STRK", "20")) * STRK_UNIT),
     "b": 10 * STRK_UNIT,
 }
-STAKE = 1 * STRK_UNIT
 
 
 def str_to_felt(text: str) -> int:
@@ -319,6 +326,49 @@ async def cmd_refund(args, client: FullNodeClient) -> None:
         await send(account, call(STRK, "transfer", [funder, amount, 0]))
 
 
+async def cmd_attack(args, client: FullNodeClient) -> None:
+    """The bound signer publishes the pilot median times --factor on every given
+    source. Stop the operator's publisher first: both would use the same nonce."""
+    state = load_state()
+    staker = int(state["staker"]["address"], 16)
+    (bound,) = await read(client, REGISTRY, "get_oracle_signer", [staker])
+    entry = next(
+        (e for e in state["signers"].values() if int(e["address"], 16) == bound), None
+    )
+    if entry is None:
+        sys.exit("no signer of this operator is bound")
+    signer = test_account(client, entry)
+    pairs = args.pairs.split(",") if args.pairs else PILOT["pairs"]
+    sources = args.sources.split(",") if args.sources else PILOT["allowed_sources"]
+    deadline = time.time() + args.minutes * 60
+    while True:
+        now = (await client.get_block(block_number="latest")).timestamp
+        for pair in pairs:
+            # get_data_median(DataType::SpotEntry(pair)) -> [price, decimals, ...]
+            (median, *_rest) = await read(
+                client, ORACLE, "get_data_median", [0, str_to_felt(pair)]
+            )
+            if median == 0:
+                sys.exit(f"{pair} has no median on the pilot Oracle")
+            price = int(median * args.factor)
+            print(f"  {pair}: {price} on {len(sources)} sources (median {median})")
+            await send(
+                signer,
+                *(
+                    call(
+                        ORACLE,
+                        "publish_data",
+                        # PossibleEntries::Spot(SpotEntry { base, price, pair_id, volume })
+                        [0, now, str_to_felt(s), staker, price, str_to_felt(pair), 0],
+                    )
+                    for s in sources
+                ),
+            )
+        if time.time() + args.interval > deadline:
+            break
+        await asyncio.sleep(args.interval)
+
+
 COMMANDS = {
     "setup": cmd_setup,
     "bind": cmd_bind,
@@ -328,6 +378,7 @@ COMMANDS = {
     "exit": cmd_exit,
     "withdraw": cmd_withdraw,
     "refund": cmd_refund,
+    "attack": cmd_attack,
 }
 
 
@@ -351,6 +402,16 @@ if __name__ == "__main__":
     p.add_argument("--admin", required=True, help="pilot admin address")
     p.add_argument("--admin-keystore", help="or PRIVATE_KEY")
     p.add_argument("--only", help="comma-separated sources; default: the deployed list")
+    p = sub.add_parser("attack")
+    p.add_argument(
+        "--factor", type=float, required=True, help="price = median * factor"
+    )
+    p.add_argument("--pairs", help="comma-separated pairs; default: every pilot pair")
+    p.add_argument(
+        "--sources", help="comma-separated sources; default: every allowed one"
+    )
+    p.add_argument("--minutes", type=float, default=0, help="keep publishing this long")
+    p.add_argument("--interval", type=int, default=600, help="seconds between rounds")
     for name in ("revoke", "status", "exit", "withdraw"):
         sub.add_parser(name)
     asyncio.run(main(parser.parse_args()))
