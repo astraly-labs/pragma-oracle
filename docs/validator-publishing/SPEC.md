@@ -127,7 +127,7 @@ Mainnet: not deployed. The deploy script requires Pragma's multisig as `--oracle
 
 The `ValidatorRegistry` is administered by a Pragma account, whose address is published, so the pilot can be suspended or paused quickly. Its powers are limited to sources, minimum self-stake, suspension and pause. It cannot bind a signer for a validator.
 
-The pilot Oracle runs the production class, whose admin can upgrade it, replace its publisher registry and change its pairs. That admin would bypass every registry rule, so on mainnet the pilot Oracle is deployed with Pragma's multisig as admin, never the registry admin account: the deploy script requires `--oracle-admin` and checks it on-chain. On Sepolia a single account holds both roles. The production Oracle and PublisherRegistry keep the 3-of-4 multisig of section A.
+The pilot Oracle runs the production class, whose admin can upgrade it, replace its publisher registry and change its pairs. That admin would bypass every registry rule, so on mainnet the pilot Oracle is deployed with Pragma's multisig as admin, never the registry admin account: the deploy script requires `--oracle-admin` and checks it on-chain: an account (SRC6), a multisig with a threshold of 2 or more, its signers printed and confirmed by typing yes. On Sepolia a single account holds both roles. The production Oracle and PublisherRegistry keep the 3-of-4 multisig of section A.
 
 ## 5. Client: validator-publisher
 
