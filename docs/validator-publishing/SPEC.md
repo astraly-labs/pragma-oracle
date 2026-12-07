@@ -27,8 +27,8 @@ Starknet mainnet
   Production Oracle + PublisherRegistry (untouched)
 
 Pragma
-  comparator (pragma-monitoring): per-source, operator-based, stake-weighted and capped series
-              vs production vs independent reference
+  comparator (pragma-sdk, next to the client): per-source, operator-based, stake-weighted and capped series
+                 vs production vs independent reference
   correlated-failure alerting, operator manifest, staged releases
 ```
 
