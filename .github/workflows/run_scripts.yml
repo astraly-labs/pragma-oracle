@@ -41,3 +41,42 @@ jobs:
 
       - name: Run Starknet Devnet and scripts
         run: bash scripts/devnet.sh
+
+  validator_pilot:
+    runs-on: ubuntu-latest
+    env:
+      # deploy_validator_pilot.py uses starknet-py 0.30 (JSON-RPC 0.10); devnet 0.10
+      # still accepts the Cairo 2.2 Oracle class, which public networks no longer do
+      DEVNET_VERSION: v0.10.0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Starknet Devnet
+        run: |
+          wget -q "https://github.com/starknet-io/starknet-devnet/releases/download/${DEVNET_VERSION}/starknet-devnet-x86_64-unknown-linux-gnu.tar.gz"
+          tar -xzf starknet-devnet-x86_64-unknown-linux-gnu.tar.gz
+          sudo install -m 755 starknet-devnet /usr/local/bin/starknet-devnet
+          rm -f starknet-devnet-x86_64-unknown-linux-gnu.tar.gz
+          starknet-devnet --version
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Set up Scarb for the registry
+        uses: software-mansion/setup-scarb@v1
+        with:
+          tool-versions: validator-registry/.tool-versions
+
+      - name: Build the registry
+        run: scarb build
+        working-directory: validator-registry
+
+      - name: Set up Scarb for the Oracle
+        uses: software-mansion/setup-scarb@v1
+
+      - name: Build the Oracle
+        run: scarb build
+        working-directory: pragma-oracle
+
+      - name: Deploy the pilot and run its end-to-end checks
+        run: bash pragma-deployer/scripts/devnet_validator_pilot.sh

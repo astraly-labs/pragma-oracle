@@ -22,7 +22,9 @@ The deployer account becomes the registry admin, whose powers are limited to
 sources, min self-stake, suspension and pause. The Oracle admin can upgrade the
 Oracle and replace its publisher registry, so it is deployed with
 --oracle-admin, Pragma's multisig, required on mainnet and different from the
-deployer. Addresses are written to deployments/<network>/validator_pilot.json,
+deployer. A distinct Oracle admin must be an account (SRC6); on mainnet it must
+also be a multisig with a threshold of 2 or more, confirmed by typing yes. On
+devnet it defaults to a second predeployed account. Addresses are written to deployments/<network>/validator_pilot.json,
 never to deployments.json.
 """
 
@@ -74,6 +76,10 @@ STAKING = {
     "mainnet": 0x00CA1702E64C81D9A07B86BD2C540188D92A2C73CF5CC0E508D949015E7E84A7,
     "sepolia": 0x03745AB04A431FC02871A139BE6B93D9260B0FF3E779AD9C8B377183B23109F1,
 }
+# SNIP-6 account interface id
+SRC6_ID = 0x2CECCEF7F994940B3962A6C67E0BA4FCD37DF7D131417C604F91E03CAECC1CD
+# devnet predeployed accounts: 0 deployer, 1 staker, 2 oracle signer, 3 oracle admin
+DEVNET_ORACLE_ADMIN = 3
 # mainnet: the protocol minimum (decision 2026-11-03); sepolia's protocol minimum is 1 STRK
 MIN_SELF_STAKE = {"mainnet": 20_000 * 10**18, "sepolia": 10**18, "devnet": 10**18}
 # market venues only, aggregators are not markets (scope B)
@@ -203,6 +209,41 @@ async def read(
     )
 
 
+async def check_oracle_admin(
+    client: FullNodeClient, address: int, network: str
+) -> None:
+    """The Oracle admin transfer is one step, so a contract that cannot sign
+    freezes the pilot Oracle for good, and a single key brings H-2 back."""
+    try:
+        class_hash = await client.get_class_hash_at(address)
+    except Exception:
+        sys.exit(f"--oracle-admin {hex(address)} is not deployed")
+    try:
+        (src6,) = await read(client, address, "supports_interface", [SRC6_ID])
+    except Exception:
+        src6 = 0
+    if src6 != 1:
+        sys.exit(f"--oracle-admin {hex(address)} is not an account (no SRC6)")
+    print(f"Oracle admin {hex(address)}, class {hex(class_hash)}")
+    if network != "mainnet":
+        return
+    try:
+        (threshold,) = await read(client, address, "get_threshold")
+    except Exception:
+        sys.exit(f"--oracle-admin {hex(address)} is not a multisig (no get_threshold)")
+    if threshold < 2:
+        sys.exit(f"--oracle-admin {hex(address)} has threshold {threshold}, need 2+")
+    try:
+        _, *signers = await read(client, address, "get_signers")
+    except Exception:
+        signers = []
+    print(f"  multisig threshold {threshold}, signers:")
+    for signer in signers:
+        print(f"    {hex(signer)}")
+    if input("Make it the pilot Oracle admin? Type yes: ").strip() != "yes":
+        sys.exit("aborted")
+
+
 async def verify(
     client: FullNodeClient,
     registry: int,
@@ -286,11 +327,13 @@ async def devnet_e2e(
 ) -> None:
     """The registration flow against the real Oracle class, on devnet only."""
     accounts = devnet_accounts(rpc)
-    if len(accounts) < 3:
-        sys.exit("start starknet-devnet with --accounts 3 or more")
-    admin, staker, signer = (
+    if len(accounts) <= DEVNET_ORACLE_ADMIN:
+        sys.exit(
+            f"start starknet-devnet with --accounts {DEVNET_ORACLE_ADMIN + 1} or more"
+        )
+    admin, staker, signer, admin_of_oracle = (
         Account(address=int(a["address"], 16), client=client, key_pair=KeyPair.from_private_key(int(a["private_key"], 16)), chain=CHAINS["devnet"])
-        for a in accounts[:3]
+        for a in accounts[: DEVNET_ORACLE_ADMIN + 1]
     )  # fmt: skip
     reward, operational = 0xBEEF, 0x0FE1
     btc_usd, binance = str_to_felt("BTC/USD"), str_to_felt("BINANCE")
@@ -301,12 +344,18 @@ async def devnet_e2e(
         return [0, timestamp, source, publisher, 65_000 * 10**8, btc_usd, 0]
 
     checks = {}
-    if oracle_admin != admin.address:
-        for entrypoint in ("update_publisher_registry_address", "upgrade"):
-            await expect_revert(
-                admin, oracle, entrypoint, [registry], "Admin: unauthorized"
-            )
-            checks[f"registry admin cannot call oracle {entrypoint}"] = True
+    if oracle_admin == admin.address:
+        sys.exit("on devnet the Oracle admin must not be the deployer")
+    for entrypoint in ("update_publisher_registry_address", "upgrade"):
+        await expect_revert(
+            admin, oracle, entrypoint, [registry], "Admin: unauthorized"
+        )
+        checks[f"registry admin cannot call oracle {entrypoint}"] = True
+    if oracle_admin == admin_of_oracle.address:
+        await execute(
+            admin_of_oracle, oracle, "update_publisher_registry_address", [registry]
+        )
+        checks["oracle admin can call oracle update_publisher_registry_address"] = True
 
     await execute(
         admin, staking, "set_staker", [staker.address, reward, operational, 10 * 10**18]
@@ -381,15 +430,17 @@ async def main(args: argparse.Namespace) -> None:
     if chain_id != CHAINS[args.network].value:
         sys.exit(f"{rpc} is on chain {hex(chain_id)}, not {args.network}")
     admin = int(args.account, 16)
-    oracle_admin = int(args.oracle_admin, 16) if args.oracle_admin else admin
+    if args.oracle_admin:
+        oracle_admin = int(args.oracle_admin, 16)
+    elif args.network == "devnet":
+        # a second account, so the e2e checks the registry admin cannot act on the Oracle
+        oracle_admin = int(devnet_accounts(rpc)[DEVNET_ORACLE_ADMIN]["address"], 16)
+    else:
+        oracle_admin = admin
     if args.network == "mainnet" and oracle_admin == admin:
         sys.exit("--oracle-admin is required on mainnet and must not be the deployer")
     if oracle_admin != admin:
-        # the Oracle admin transfer is one step: a wrong address is lost for good
-        try:
-            await client.get_class_hash_at(oracle_admin)
-        except Exception:
-            sys.exit(f"--oracle-admin {hex(oracle_admin)} is not a deployed account")
+        await check_oracle_admin(client, oracle_admin, args.network)
     account = Account(
         address=admin,
         client=client,
