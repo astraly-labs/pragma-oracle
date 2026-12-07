@@ -1,9 +1,9 @@
 # Multi-operator Sepolia run, December 2026
 
-Status: scenarios done on 2026-12-07; nominal run continues on the validator VM until about 2026-12-10 14:00 UTC for the long-run statistics, then full cleanup.
+Status: done. Run on 2026-12-07 from 14:13 to 19:23 UTC, then cleaned up (section 7).
 Scope: DP-PRA-381, section C. Pilot contracts and rules: [SPEC.md](SPEC.md).
 
-Every scenario played on 2026-12-07 matched the manipulation-cost prediction of §7. The four §7 series behave as specified; the findings below feed the January–February 2027 recommendation.
+Every scenario matched the manipulation-cost prediction of §7: the pilot works end to end with several operators. Section 6 says what these results are worth and what they are not; the stake-weighted series is analysed on real mainnet stakes in [STAKE_ANALYSIS_2026-12.md](STAKE_ANALYSIS_2026-12.md).
 
 ## 1. Setup
 
@@ -63,20 +63,22 @@ A compromised operator publishes 1.5 × the pilot median on every allowed source
 2. **The raw pilot Oracle median is weaker than `feed-status`.** An operator alone can fill the labels honest operators do not reach and come within one label of setting the on-chain median (A1, USDT/USD). The `PAIR_SOURCES` filter protects the client read path only; a consumer reading the contract directly gets none of it. §9 already says no consumer reads it during the pilot; any integration without a new class must account for it.
 3. **An even number of voters halves the attack cost.** 2 of 4 operators moved the operator-based and per-source series by 25% (A2). Confirms §12.
 4. **Stake weighting resists a low-stake majority, not a large staker.** 3 of 4 operators at 44% of the stake moved nothing (A3); one operator at 55% moved it alone (A1).
-5. **The 5% cap could not be tested.** It is relative to total protocol staking power, and the test stakes are about 1e-8 of it, so capped and stake-weighted are identical on Sepolia. To decide: whether the cap should be relative to the pilot operators.
+5. **The 5% cap is never reached on Sepolia.** It caps each operator at 5% of protocol staking power (§7, §11), and the test stakes are about 1e-8 of it, so capped and stake-weighted are identical here. It does bind on mainnet, where 6 validators are above 5%.
 6. **Operator UX**:
    - a revoked client logs `source not whitelisted`, one line per entry each cycle, instead of saying the operator is revoked;
    - rebinding a signer after a revocation needs `pragma-validator register` first; otherwise `bind_oracle_signer` fails with an opaque `Result::unwrap failed`.
 
-## 6. Not covered yet
+## 6. What these results are worth
 
-- **Long-run statistics** (deviation p50/p99, freshness, cost per day): from the nominal run until 2026-12-10, through `pragma-validator-compare report`.
-- **Independence of installs**: the four operators share one VM, one IP and the same markets.
-- **Signer rotation**: not replayed here; validated on Sepolia in November.
-- **Mainnet**: the stake cap with real stakes, and the dedicated pilot multisig.
+- **Worth something**: the multi-operator path on a real chain (registration, one vote per operator, the four series computed from on-chain entries, revocation, freshness expiry, `WITHHELD` below 3 voters, recovery without restart), finding 2 (the raw on-chain median), and the two UX defects.
+- **Not experimental results**: the attack numbers are median arithmetic, predictable on paper; the run only shows that the code computes them. The four operators share one VM, one IP, the same code and the same markets, so they publish nearly the same prices: deviations between series say nothing about independent operators. The stakes (1, 2, 5 and 10 STRK) were chosen by us, so the stake-weighted results only show the rule (whoever holds more than half the weight decides), not its impact on mainnet. That impact is in [STAKE_ANALYSIS_2026-12.md](STAKE_ANALYSIS_2026-12.md).
+- **Not pursued**: long-run statistics from these four clones would measure nothing the November run (385/385 readings `VALID`) did not, and Sepolia gas does not price mainnet, so the run was stopped the same day.
 
-## 7. Cleanup after the run
+Not covered: independent installs (the external operator did not take part), signer rotation (validated on Sepolia in November), the mainnet multisig.
 
-- VM: remove the six run services, archive the comparator report, delete `sepolia-run/` and the compose file, restore the backed-up Prometheus configuration; revert astraly-labs/pathfinder#7.
-- On-chain: exit, withdraw after the window, refund each operator to the Sepolia pilot admin.
-- pragma-sdk: drop the four test operators from `pilot.json` in the next release.
+## 7. Cleanup (done 2026-12-07)
+
+- VM: the six run services and their images removed, `sepolia-run/` (with the test keys) and the compose file deleted, `.gitignore`, `README.md` and `prometheus/prometheus.yml` restored and Prometheus reloaded; the VM tracked files match astraly-labs/pathfinder#8, which reverts astraly-labs/pathfinder#7. Pathfinder, the attestation tool and `.env` untouched.
+- On-chain: the four stakers exited, withdrew and refunded about 1,533 STRK to the Sepolia pilot admin; all four are `NOT_STAKER` in the registry.
+- pragma-sdk: the four test operators removed from `pilot.json` (astraly-labs/pragma-sdk#387); the pinned v0.1.3 never had them.
+- Archive (comparator SQLite, report, probe and publisher logs) kept off-repo by the operator of the run.
